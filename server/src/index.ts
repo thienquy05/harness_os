@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createPool } from '@harness-os/core';
 import { loadConfig } from './config.js';
+import { useHostPaths } from './host-paths.js';
 import { installShutdown } from './shutdown.js';
 import { registerGetConstitutionTool } from './tools/get-constitution.js';
 import { registerEvaluateGovernanceTool } from './tools/evaluate-governance.js';
@@ -24,6 +25,7 @@ async function main(): Promise<void> {
   const pool = createPool({ connectionString: config.databaseUrl });
 
   const server = new McpServer({ name: 'harness-os', version: '0.1.0' });
+  useHostPaths(server);
   registerGetConstitutionTool(server, pool);
   registerEvaluateGovernanceTool(server, pool);
   registerAssessRiskTool(server, pool);

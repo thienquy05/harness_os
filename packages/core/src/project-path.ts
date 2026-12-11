@@ -1,5 +1,47 @@
 import { readFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
+
+const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
+
+/**
+ * A project checked out on the Windows side of a WSL2 machine is governed by the same Linux daemon:
+ * its hooks run under Windows and send Windows paths (`C:\Users\me\projects\App`). Everything here
+ * works in one form, the folder as WSL sees it (`/mnt/c/Users/me/projects/App`), so both sides of a
+ * project share one `project_path` key. Any other path is returned unchanged.
+ */
+export function toHostPath(path: string): string {
+  if (!WINDOWS_DRIVE_PATH.test(path)) return path;
+  const host = posix.join(`/mnt/${path[0].toLowerCase()}`, path.slice(3).replace(/\\/g, '/'));
+  return host.length > 1 && host.endsWith('/') ? host.slice(0, -1) : host;
+}
+
+/**
+ * A file argument in the same form as its project (toHostPath). Windows compares paths without regard
+ * to case, so a file whose spelling differs from its Windows project's only in case is still inside
+ * the project and gets the project's spelling: judged as written, it would fall outside the project
+ * and escape the gate.
+ */
+export function toHostFilePath(projectPath: string, filePath: string): string {
+  if (!WINDOWS_DRIVE_PATH.test(projectPath)) return toHostPath(filePath);
+  if (!WINDOWS_DRIVE_PATH.test(filePath)) return filePath.replace(/\\/g, '/');
+  const inProject = win32.relative(projectPath, filePath);
+  if (inProject === '..' || inProject.startsWith('..\\') || win32.isAbsolute(inProject)) return toHostPath(filePath);
+  return posix.join(toHostPath(projectPath), inProject.replace(/\\/g, '/'));
+}
+
+/** `HARNESS_EXTRA_PROJECT_ROOTS`: `<host root>=<container root>` pairs separated by `;`. */
+function extraProjectRoots(): Array<[host: string, container: string]> {
+  return (process.env.HARNESS_EXTRA_PROJECT_ROOTS ?? '')
+    .split(';')
+    .filter((entry) => entry.trim() !== '')
+    .map((entry) => {
+      const at = entry.indexOf('=');
+      if (at <= 0 || at === entry.length - 1) {
+        throw new Error(`HARNESS_EXTRA_PROJECT_ROOTS entry "${entry}" is not <host root>=<container root>.`);
+      }
+      return [entry.slice(0, at).trim(), entry.slice(at + 1).trim()];
+    });
+}
 
 /**
  * Design gap caught during implementation, not in the original plan text:
@@ -16,6 +58,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
  * Outside that container (tests, or the ephemeral mcp-serve container which
  * only ever mounts a single project at a fixed path) neither env var is set,
  * so this is a no-op passthrough.
+ *
+ * Further roots (for example the Windows side of a WSL2 machine, mounted
+ * from `/mnt/c/...`) come from HARNESS_EXTRA_PROJECT_ROOTS, each mounted at
+ * its own container path; the first root that holds the project wins.
  */
 export function resolveProjectFsPath(projectPath: string): string {
   const workspacesRoot = process.env.HARNESS_WORKSPACES_ROOT;
@@ -25,14 +71,16 @@ export function resolveProjectFsPath(projectPath: string): string {
     return projectPath;
   }
 
-  const rel = relative(hostProjectsRoot, projectPath);
-  if (rel.startsWith('..')) {
-    throw new Error(
-      `Project path ${projectPath} is outside the configured projects root ${hostProjectsRoot} ` +
-        `(HARNESS_HOST_PROJECTS_ROOT) — harness_gate_daemon cannot see it.`,
-    );
+  const hostPath = toHostPath(projectPath);
+  const roots: Array<[host: string, container: string]> = [[hostProjectsRoot, workspacesRoot], ...extraProjectRoots()];
+  for (const [host, container] of roots) {
+    const rel = relative(host, hostPath);
+    if (!rel.startsWith('..')) return join(container, rel);
   }
-  return join(workspacesRoot, rel);
+  throw new Error(
+    `Project path ${projectPath} is outside the configured projects root ${hostProjectsRoot} ` +
+      `(HARNESS_HOST_PROJECTS_ROOT) and every HARNESS_EXTRA_PROJECT_ROOTS root — harness_gate_daemon cannot see it.`,
+  );
 }
 
 /**

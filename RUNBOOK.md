@@ -96,6 +96,64 @@ init`s if needed, commits it, and records the trust baseline.
 do — `.claude/settings.json` wires the enforcement hooks in automatically
 from here.
 
+## Projects checked out on Windows (WSL2 + Docker Desktop)
+
+harness-os itself still runs from WSL. A project checked out on the Windows
+side (for example to build and test a Windows app natively) is governed by
+the same daemon: its hooks run under Windows and send Windows paths
+(`C:\Users\me\projects\App`), which harness-os converts to the folder's WSL
+form (`/mnt/c/Users/me/projects/App`). That WSL form is the project's
+`project_path` everywhere.
+
+**1. Mount the Windows projects folder into the daemon.** Create
+`db/docker-compose.override.yml` (git-ignored; compose merges it), then
+rebuild and restart:
+
+```yaml
+services:
+  harness_gate_daemon:
+    environment:
+      HARNESS_EXTRA_PROJECT_ROOTS: /mnt/c/Users/<you>/projects=/workspaces-win
+    volumes:
+      - /mnt/c/Users/<you>/projects:/workspaces-win:ro
+```
+
+`HARNESS_EXTRA_PROJECT_ROOTS` takes `<host root>=<container root>` pairs
+separated by `;`.
+
+**2. Register the MCP server for Claude Code on Windows** (user scope in the
+Windows `~/.claude.json`): the same `docker run` arguments as above, started
+through WSL so every path stays a WSL path, plus the extra mount and variable:
+
+```json
+"harness-os": {
+  "type": "stdio",
+  "command": "wsl.exe",
+  "args": ["-d", "<distro>", "--", "docker", "run", "--rm", "-i", "--init",
+            "...same arguments as above...",
+            "-v", "/mnt/c/Users/<you>/projects:/workspaces-win:ro",
+            "-e", "HARNESS_EXTRA_PROJECT_ROOTS=/mnt/c/Users/<you>/projects=/workspaces-win",
+            "harness-os:latest", "mcp-serve"]
+}
+```
+
+**3. Check out with LF line endings.** Git for Windows defaults to
+`core.autocrlf=true`, which turns the hook scripts into CRLF (bash fails on
+them) and changes the tracked config's checksums. In the Windows checkout:
+`git config core.autocrlf false`, then re-checkout (`git rm -rq --cached .`
+and `git reset --hard`, on a clean tree only).
+
+**4. Trust the project from WSL.** A clone of a project that already has its
+`.claude/` scaffold needs only its own trust baseline, not `harness init`
+(which would rewrite `harness.config.json` and commit):
+
+```bash
+harness reconcile-config /mnt/c/Users/<you>/projects/<project>
+```
+
+It records the checksums of the files as they are; with nothing changed there
+is nothing to commit.
+
 ## As-needed, not per-project
 
 **You deliberately edited a tracked config file**

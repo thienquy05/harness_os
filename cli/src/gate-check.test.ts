@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { parseArgs } from './gate-check.js';
 
-vi.mock('@harness-os/core', () => ({
+vi.mock('@harness-os/core', async () => ({
+  ...(await vi.importActual<typeof import('../../packages/core/src/project-path.js')>(
+    '../../packages/core/src/project-path.js',
+  )),
   createPool: vi.fn(() => ({ end: vi.fn() })),
   checkGate: vi.fn(async () => ({ pass: true })),
   recordTestRun: vi.fn(async () => ({ id: 1, projectPath: '/p', command: 'npm test', phase: 'red', exitCode: 1 })),
@@ -14,6 +17,19 @@ describe('parseArgs', () => {
   it('parses --project-path, --tool, --file', () => {
     const result = parseArgs(['--project-path', '/p', '--tool', 'Write', '--file', 'a.py']);
     expect(result).toEqual({ projectPath: '/p', tool: 'Write', filePath: 'a.py' });
+  });
+
+  it('takes Windows paths (hooks of a project checked out on Windows) in their WSL form', () => {
+    const result = parseArgs([
+      '--file', 'c:\\users\\dev\\projects\\app\\src\\a.ts',
+      '--project-path', 'C:\\Users\\dev\\projects\\App',
+      '--tool', 'Edit',
+    ]);
+    expect(result).toEqual({
+      projectPath: '/mnt/c/Users/dev/projects/App',
+      tool: 'Edit',
+      filePath: '/mnt/c/Users/dev/projects/App/src/a.ts',
+    });
   });
 
   it('leaves fields undefined when not provided', () => {

@@ -5,6 +5,8 @@ import {
   GreenWithoutRedError,
   recordTestRun,
   TestCommandMismatchError,
+  toHostFilePath,
+  toHostPath,
   verifyConfigIntegrity,
 } from '@harness-os/core';
 
@@ -27,6 +29,11 @@ export function parseArgs(argv: string[]): ParsedArgs {
     else if (arg === '--file') result.filePath = argv[++i];
     else if (arg === '--command') result.command = argv[++i];
     else if (arg === '--exit-code') result.exitCode = Number(argv[++i]);
+  }
+  // Hooks of a project checked out on Windows send Windows paths: judge them in their WSL form (toHostPath).
+  if (result.projectPath !== undefined) {
+    if (result.filePath !== undefined) result.filePath = toHostFilePath(result.projectPath, result.filePath);
+    result.projectPath = toHostPath(result.projectPath);
   }
   return result;
 }

@@ -46,13 +46,16 @@ const [mode, , id = 'none', target] = process.argv.slice(2);
 const project = dirname(dirname(dirname(process.argv[1])));
 const git = (args, input) => execFileSync('git', args, { cwd: project, input, stdio: ['pipe', 'pipe', 'ignore'] });
 
-const head = () => {
+const gitIn = (root, args) => execFileSync('git', args, { cwd: root, stdio: ['pipe', 'pipe', 'ignore'] });
+
+const headOf = (root) => {
   try {
-    return git(['rev-parse', 'HEAD']).toString().trim();
+    return gitIn(root, ['rev-parse', 'HEAD']).toString().trim();
   } catch {
     return '';
   }
 };
+const head = () => headOf(project);
 
 // Every branch and tag tip before the call: a commit reachable from them existed before it.
 const tips = () => {
@@ -63,33 +66,22 @@ const tips = () => {
   }
 };
 
-// The blob id of path in commit rev, or null.
-const blobAt = (rev, path) => {
+// Does the file (relative to its checkout root) equal its blob in commit rev there? Never for two failed
+// lookups.
+const matchesCommitIn = (root, rel, rev) => {
   try {
-    return git(['rev-parse', `${rev}:${path}`]).toString().trim();
+    const stored = gitIn(root, ['hash-object', '--', rel]).toString().trim();
+    return stored === gitIn(root, ['rev-parse', `${rev}:${rel}`]).toString().trim();
   } catch {
-    return null;
+    return false;
   }
 };
 
-// What git would store for the working-tree file (filters applied), to compare with a commit's blob.
-const storedAs = (path) => {
-  try {
-    return git(['hash-object', '--', path]).toString().trim();
-  } catch {
-    return null;
-  }
+// The checkout a path (relative to this one) lies in: the deepest checkout root containing it.
+const checkoutOf = (path, roots) => {
+  const abs = join(project, path);
+  return roots.filter((root) => abs.startsWith(`${root}${sep}`)).sort((a, b) => b.length - a.length)[0] ?? null;
 };
-
-// Does the working-tree file equal its blob in commit rev? Never for two failed lookups.
-const matchesCommit = (path, rev) => {
-  const stored = storedAs(path);
-  return stored !== null && stored === blobAt(rev, path);
-};
-
-// A path in this checkout itself, not in another one (../ from a worktree, or a Claude Code worktree from
-// the main checkout): only these can be explained by this checkout's HEAD moving.
-const ownCheckout = (path) => !/^(\.\.|\.claude[\\/]worktrees)([\\/]|$)/.test(path);
 
 let gitDir;
 try {
@@ -187,19 +179,40 @@ if (mode === 'save') {
   }
   const globs = gatedGlobs();
   const modes = Object.fromEntries(CONFIG_FILES.map((p) => [p, lstatOrNull(join(project, p))?.mode ?? null]));
-  writeFileSync(stateFile, JSON.stringify({ head: head(), tips: tips(), globs, modes, files: hashes([...new Set([...CONFIG_FILES, ...listGated(globs)])]) }));
+  const heads = Object.fromEntries(checkouts(project).map((root) => [root, headOf(root)]));
+  writeFileSync(stateFile, JSON.stringify({ head: head(), heads, tips: tips(), globs, modes, files: hashes([...new Set([...CONFIG_FILES, ...listGated(globs)])]) }));
 } else if (mode === 'compare') {
   if (!existsSync(stateFile)) process.exit(0);
   const before = JSON.parse(readFileSync(stateFile, 'utf8'));
   // Config changes are always judged (by integrity, in post-bash-revert.sh): a command can tamper and
-  // then commit (Codex, rounds 2-3). A gated change is judged too, unless HEAD moved to a commit that
-  // was reachable from a branch or tag before the call (a checkout of existing work) *and* the file
-  // now matches that commit exactly (Codex, round 4: per file, never by timestamp). Commits made
-  // during the call, including backdated ones and those a pull fetched, are not exempt.
-  const now = head();
-  const existed =
-    now !== before.head && now !== '' && before.tips.length > 0 &&
-    git(['rev-list', '--max-count=1', now, '--not', ...before.tips]).toString().trim() === '';
+  // then commit (Codex, rounds 2-3). A gated change is judged too, unless the HEAD of the checkout the
+  // file is in moved to a commit that was reachable from a branch or tag before the call (a checkout of
+  // existing work, or a worktree created from it) *and* the file now matches that commit exactly (Codex,
+  // round 4: per file, never by timestamp). Each checkout is judged by its own HEAD: one checkout's HEAD
+  // moving explains nothing in another. Commits made during the call, including backdated ones and those
+  // a pull fetched, are not exempt.
+  const roots = checkouts(project);
+  const beforeHeads = before.heads ?? { [project]: before.head };
+  const movedToExisting = new Map();
+  const existedIn = (root) => {
+    if (!movedToExisting.has(root)) {
+      const now = headOf(root);
+      let ok = false;
+      try {
+        ok = now !== '' && now !== (beforeHeads[root] ?? null) && before.tips.length > 0 &&
+          gitIn(root, ['rev-list', '--max-count=1', now, '--not', ...before.tips]).toString().trim() === '';
+      } catch {
+        ok = false;
+      }
+      movedToExisting.set(root, ok ? now : null);
+    }
+    return movedToExisting.get(root);
+  };
+  const explained = (path) => {
+    const root = checkoutOf(path, roots);
+    const rev = root && existedIn(root);
+    return Boolean(rev) && matchesCommitIn(root, relative(root, join(project, path)), rev);
+  };
   const current = hashes([...new Set([...Object.keys(before.files), ...listGated(before.globs)])]);
   const lines = [];
   for (const [path, blob] of Object.entries(current)) {
@@ -221,7 +234,7 @@ if (mode === 'save') {
       continue;
     }
     if (CONFIG_FILES.includes(path)) lines.push(`CONFIG ${path}`);
-    else if (!(existed && ownCheckout(path) && blob !== null && matchesCommit(path, now))) lines.push(`GATED ${path}`);
+    else if (!(blob !== null && explained(path))) lines.push(`GATED ${path}`);
   }
   if (lines.length) process.stdout.write(`${lines.join('\n')}\n`);
 } else if (mode === 'restore') {

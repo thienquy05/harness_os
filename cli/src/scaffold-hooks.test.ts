@@ -677,6 +677,38 @@ describe('hooks across Claude Code worktrees', () => {
     expect(r.stderr).toContain('src/a.ts');
   });
 
+  // A worktree's files are judged by that worktree's own HEAD: a call that only checks out existing work
+  // there (or creates the worktree from it) raises nothing, as it does for the hooks' own checkout.
+  it("raises nothing when a call only checks out an existing commit inside a worktree", async () => {
+    await writeFile(join(worktree, 'src', 'a.ts'), 'export const a = 20;\n');
+    spawnSync('git', ['commit', '-qam', 'w change'], { cwd: worktree });
+    expect(bash(project, 'PreToolUse', worktree, 'git checkout -q HEAD~1', 'w13').status).toBe(0);
+    spawnSync('git', ['checkout', '-q', 'HEAD~1'], { cwd: worktree });
+    const r = bash(project, 'PostToolUse', worktree, 'git checkout -q HEAD~1', 'w13', { STUB_GATE_EXIT: '1' });
+    expect(r.stderr).not.toContain('[post-bash-revert]');
+    expect(r.status).toBe(0);
+  });
+
+  it('raises nothing when a call creates a worktree from an existing commit', async () => {
+    const fresh = join(project, '.claude', 'worktrees', 'fresh');
+    expect(bash(project, 'PreToolUse', project, 'git worktree add', 'w14').status).toBe(0);
+    git('worktree', 'add', '-q', fresh, '-b', 'fresh');
+    const r = bash(project, 'PostToolUse', project, 'git worktree add', 'w14', { STUB_GATE_EXIT: '1' });
+    expect(r.stderr).not.toContain('[post-bash-revert]');
+    expect(r.status).toBe(0);
+  });
+
+  it('still flags a worktree file the same call changed after checking out an existing commit there', async () => {
+    await writeFile(join(worktree, 'src', 'a.ts'), 'export const a = 21;\n');
+    spawnSync('git', ['commit', '-qam', 'w change'], { cwd: worktree });
+    expect(bash(project, 'PreToolUse', worktree, 'git checkout -q HEAD~1 && edit', 'w15').status).toBe(0);
+    spawnSync('git', ['checkout', '-q', 'HEAD~1'], { cwd: worktree });
+    await writeFile(join(worktree, 'src', 'a.ts'), 'export const a = 22;\n');
+    const r = bash(project, 'PostToolUse', worktree, 'git checkout -q HEAD~1 && edit', 'w15', { STUB_GATE_EXIT: '1' });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('.claude/worktrees/w/src/a.ts');
+  });
+
   // The hooks' own checkout is always watched, whatever kind of checkout it is.
   it('watches a manual worktree outside .claude/worktrees/ that runs its own hooks', async () => {
     const feature = `${project}-feature`;

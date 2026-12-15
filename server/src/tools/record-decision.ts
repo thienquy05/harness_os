@@ -1,7 +1,17 @@
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { recordDecision } from '@harness-os/core';
+import { HUMAN_ONLY_ACTIONS, recordDecision, STANDING_COVERAGE_ACTION_PREFIX } from '@harness-os/core';
+
+// Approvals are a human's, written only by the TTY-gated CLI. An agent writing one would approve itself.
+function refusal(actor: string, action: string): string | null {
+  if (/^human:/i.test(actor.trim())) return `actor "${actor}" is reserved for a human using the harness CLI`;
+  const reserved: readonly string[] = HUMAN_ONLY_ACTIONS;
+  if (reserved.includes(action) || action.startsWith(STANDING_COVERAGE_ACTION_PREFIX)) {
+    return `action "${action}" is written only by harness itself or a human using the harness CLI`;
+  }
+  return null;
+}
 
 export function registerRecordDecisionTool(server: McpServer, pool: Pool): void {
   server.registerTool(
@@ -24,6 +34,10 @@ export function registerRecordDecisionTool(server: McpServer, pool: Pool): void 
       },
     },
     async (args) => {
+      const refused = refusal(args.actor, args.action);
+      if (refused) {
+        return { isError: true, content: [{ type: 'text', text: `record_decision refused: ${refused}.` }] };
+      }
       const result = await recordDecision(pool, {
         projectPath: args.project_path,
         actor: args.actor,

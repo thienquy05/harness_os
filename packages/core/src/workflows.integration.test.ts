@@ -65,7 +65,7 @@ describe('workflow engine against a real Postgres instance', () => {
     // Claude records its own pending-approval decision and reports the id.
     const { id: pendingDecisionId } = await recordDecision(pool, {
       actor: 'claude',
-      action: 'hotfix_approval_request',
+      action: `workflow:hotfix:approval:run:${started.runId}`,
       rationale: 'requesting human sign-off for a hotfix',
       riskLevel: 'low',
       status: 'pending_approval',
@@ -82,7 +82,7 @@ describe('workflow engine against a real Postgres instance', () => {
 
     // A human runs `harness approve` — a new row referencing the original (§3.5), never an UPDATE.
     await recordDecision(pool, {
-      actor: 'human',
+      actor: 'human:tester',
       action: 'approve_decision',
       rationale: 'approved',
       riskLevel: 'low',

@@ -31,7 +31,10 @@ Usage: harness <command> [args]
 Commands:
   init <project-path> [--prefix PREFIX]   Scaffold governance for a new project (TTY-gated)
   reconcile-config <project-path>         Re-verify and trust config after a legitimate change (TTY-gated)
-  approve <decision-id>                   Approve a pending Critical-risk decision (TTY-gated)
+  approve <decision-id>                   Approve a pending decision (TTY-gated)
+  approve --standing --project-path <path> --workflows <security-change,hotfix> --max-risk <low|medium|high> --days <n>
+                                          Pre-approve matching runs' approval stage for n days (TTY-gated)
+  approve --revoke-standing <id>          Revoke a standing approval (TTY-gated)
 
 Environment overrides:
   HARNESS_NETWORK        docker network to attach to (default: harness_os_default)
@@ -82,9 +85,10 @@ cmd_reconcile_config() {
 
 cmd_approve() {
   require_tty approve
-  local decision_id="${1:?Usage: harness approve <decision-id>}"
+  [ $# -gt 0 ] || { echo 'Usage: harness approve <decision-id> | --standing ... | --revoke-standing <id>' >&2; exit 2; }
 
-  docker exec -it "$HARNESS_DAEMON_NAME" node cli/dist/approve.js "$decision_id"
+  # USER names the approver in the audit log (the container has no login of its own).
+  docker exec -it -e USER="${USER:-unknown-human}" "$HARNESS_DAEMON_NAME" node cli/dist/approve.js "$@"
 }
 
 case "${1:-}" in

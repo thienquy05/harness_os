@@ -26,9 +26,14 @@ function fakePool(fixtures: {
   riskAssessments?: Array<{ level: string; created_at: string }>;
   decisions?: Array<{ action: string; created_at: string; status?: string; id?: number }>;
   traceabilityEdges?: Array<{ created_at: string }>;
+  humanApprovedIds?: number[];
 }): Pool {
   return {
     query: async (text: string, params: unknown[] = []) => {
+      if (text.includes("'standing_approval'") || text.includes('FROM workflow_runs')) return { rows: [] };
+      if (text.includes('related_decision_id = $1')) {
+        return { rows: (fixtures.humanApprovedIds ?? []).includes(params[0] as number) ? [{ ok: 1 }] : [] };
+      }
       if (text.includes('FROM specs')) {
         return { rows: fixtures.activeSpec ? [{ id: 1, spec_id: params[0], status: 'active' }] : [] };
       }
@@ -40,7 +45,7 @@ function fakePool(fixtures: {
       if (text.includes('FROM decisions WHERE id')) {
         const [id] = params as [number];
         const found = (fixtures.decisions ?? []).find((d) => d.id === id);
-        return { rows: found ? [{ status: found.status ?? 'approved' }] : [] };
+        return { rows: found ? [{ action: found.action, status: found.status ?? 'approved', project_path: '/p', created_at: found.created_at }] : [] };
       }
       if (text.includes('FROM decisions')) {
         const [, action, since] = params as [string, string, string];
@@ -175,7 +180,16 @@ describe('approval stage', () => {
     const pendingPool = fakePool({ decisions: [{ id: 7, action: 'x', created_at: PAST, status: 'pending_approval' }] });
     expect(await stage.isComplete({ pool: pendingPool, run: pending })).toBe(false);
 
-    const approvedPool = fakePool({ decisions: [{ id: 7, action: 'x', created_at: PAST, status: 'approved' }] });
+    // The reported decision being 'approved' itself proves nothing: an agent can record one.
+    const selfApprovedPool = fakePool({ decisions: [{ id: 7, action: 'x', created_at: PAST, status: 'approved' }] });
+    expect(await stage.isComplete({ pool: selfApprovedPool, run: pending })).toBe(false);
+
+    const approvedPool = fakePool({ humanApprovedIds: [7], decisions: [{ id: 7, action: 'workflow:hotfix:approval:run:1', created_at: PAST, status: 'pending_approval' }] });
+    expect(await stage.isComplete({ pool: approvedPool, run: pending })).toBe(true);
+
+    // A request naming another run never satisfies this one, even approved.
+    const otherRunPool = fakePool({ humanApprovedIds: [7], decisions: [{ id: 7, action: 'workflow:hotfix:approval:run:2', created_at: PAST, status: 'pending_approval' }] });
+    expect(await stage.isComplete({ pool: otherRunPool, run: pending })).toBe(false);
     expect(await stage.isComplete({ pool: approvedPool, run: pending })).toBe(true);
   });
 

@@ -130,7 +130,7 @@ Levels only escalate; nothing auto-lowers them.
 
 **Specs.** Five types — `product, domain, api, data, infra` — each with a JSON Schema in `specs/schema/` and an example in `templates/`. Each spec has a stable ID (e.g. `APX-API-001`), a version, and a status (`draft → active → superseded/deprecated`); only one version can be `active`. Domain specs may declare state machines, which `generate_tests` turns into test cases.
 
-**Human approval for critical changes.** Claude records a decision with `status: pending_approval`; the gate stays shut. A human runs `bin/harness approve <decision-id>` in a real terminal.
+**Human approval for critical changes.** Claude records a decision with `status: pending_approval`; the gate stays shut. A human runs `bin/harness approve <decision-id>` in a real terminal. Only that human `approve_decision` row counts; `record_decision` refuses rows only a human may write. For approvals you would always give, `bin/harness approve --standing` pre-approves matching `security-change`/`hotfix` runs in one project up to a risk level (never `critical`) for at most 90 days.
 
 **Workflows** (details in `workflows/*.md`; the code in `packages/core/src/workflow-definitions.ts` is authoritative):
 
@@ -190,6 +190,7 @@ cd db && HARNESS_PROJECTS_ROOT=$HOME/projects docker compose up -d
 | Situation | Command |
 |---|---|
 | Critical change is `pending_approval` | `bin/harness approve <decision-id>` |
+| You approve every run of a kind anyway | `bin/harness approve --standing --project-path <p> --workflows security-change,hotfix --max-risk high --days 14` (revoke: `--revoke-standing <id>`) |
 | You intentionally edited `harness.config.json`, `enforce-gate.sh` or `settings.json` and everything is blocked | `bin/harness reconcile-config <project>` |
 | Find a decision id | `audit_report` tool, or `SELECT id, rationale FROM decisions WHERE status='pending_approval';` |
 | Check infra is up | `docker ps --format '{{.Names}}\t{{.Status}}' \| grep harness_` |
@@ -208,10 +209,12 @@ cd db && HARNESS_PROJECTS_ROOT=$HOME/projects docker compose up -d
 
 **Known limits (documented in `plan/IMPLEMENTATION_PLAN.md` §11–12):**
 - **RED gate is project-wide**, not per file: any recent failing test opens the gate for any gated write (Open Item #14).
+- **A branch crafted with git plumbing in one Bash call and checked out in a later one** is not flagged in the session's own checkout (switching between existing local branches stays quiet); in any other checkout (worktrees) only history the main checkout already had is exempt.
+- **Standing approvals trust the run's assessed risk**, which comes from the agent's description of the change: grant them to workflows that have an independent review before approval (`security-change`), and keep `--max-risk` as low as your pattern allows.
 - **Bash write detection is a heuristic** (`>`, `>>`, `sed -i`, `tee`). The git-based revert backstop currently only covers the three tracked config files, not all source (Open Item #8).
 - **Self-reported stages**: workflow `implement`/`finalize` and `validate_coverage`'s percentage are trusted (Open Item #15).
 - **Projects must live under `$HARNESS_PROJECTS_ROOT`**; the daemon can't see anywhere else (Open Item #11).
-- Start Claude Code from the **project root**; from a subdirectory the project looks uninitialized (fails closed, Open Item #17).
+- Start Claude Code from the **project root**, or from the folder holding your projects with the workspace router (`workspace/route-hooks.mjs`, see RUNBOOK) installed; from a subdirectory the project looks uninitialized (fails closed, Open Item #17).
 - "Limited approval" for `hotfix` is the same mechanism as full approval; nothing narrows its scope.
 - Default DB credentials in `docker-compose.yml` are for local use only. The DB has no host port, but change them if you expose it.
 - Hook enforcement needs Docker running on the host, and Claude Code's `Bash` access to `docker exec`.

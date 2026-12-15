@@ -12,6 +12,8 @@ vi.mock('@harness-os/core', () => ({
     ...input,
   })),
   recordDecision: vi.fn(async () => ({ id: 99 })),
+  HUMAN_ONLY_ACTIONS: ['approve_decision', 'standing_approval', 'revoke_standing_approval'],
+  STANDING_COVERAGE_ACTION_PREFIX: 'approval_by_standing',
   auditReport: vi.fn(async () => [{ id: 1, action: 'block_write' }]),
   getConstitution: vi.fn(async () => ({ version: '1.0.0', rules: [] })),
 }));
@@ -65,6 +67,25 @@ describe('record_decision tool', () => {
       status: undefined,
       relatedDecisionId: undefined,
     });
+  });
+});
+
+describe('record_decision tool refuses rows only a human may write', () => {
+  it.each([
+    { actor: 'human:owner', action: 'note' },
+    { actor: 'claude-code', action: 'approve_decision' },
+    { actor: 'claude-code', action: 'standing_approval' },
+    { actor: 'claude-code', action: 'revoke_standing_approval' },
+    { actor: 'claude-code', action: 'approval_by_standing:run:4' },
+  ])('refuses $actor / $action', async ({ actor, action }) => {
+    vi.mocked(recordDecision).mockClear();
+    const { server, pool } = newServerAndPool();
+    registerRecordDecisionTool(server, pool);
+    // @ts-expect-error -- private registry access
+    const tool = server._registeredTools['record_decision'];
+    const result = await tool.handler({ project_path: '/p', actor, action, rationale: 'r', risk_level: 'low' }, {} as never);
+    expect(result.isError).toBe(true);
+    expect(recordDecision).not.toHaveBeenCalled();
   });
 });
 

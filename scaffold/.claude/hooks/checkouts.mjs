@@ -24,7 +24,7 @@ function commonGitDir(root) {
 
 // The main checkout of hookRoot's repository: hookRoot itself unless it is a linked worktree of a
 // repository whose git dir is a real <main>/.git (the rule packages/core mainCheckoutOf applies).
-function mainCheckout(hookRoot) {
+export function mainCheckout(hookRoot) {
   let common;
   try {
     common = commonGitDir(hookRoot);

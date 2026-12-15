@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { isDecisionApproved } from './audit.js';
+import { isDecisionApproved, recordDecision, STANDING_COVERAGE_ACTION_PREFIX } from './audit.js';
 import {
   buildDirective,
   invokeAgentDirective,
@@ -9,6 +9,7 @@ import {
 import { query } from './db.js';
 import type { RiskLevel } from './risk.js';
 import { getActiveSpec } from './specs.js';
+import { findStandingApproval } from './standing-approvals.js';
 import { getLatestTestRun } from './test-runs.js';
 import type { WorkflowRunRow } from './workflow-runs.js';
 
@@ -172,17 +173,77 @@ function securityReviewStage(): WorkflowStageDefinition {
  * workflow_status, which persists it onto the run (workflow-runs.ts's
  * setPendingDecisionId) before re-checking isComplete.
  */
+/** The action an approval request must carry: it names its run, in an append-only row. */
+export function approvalRequestAction(run: Pick<WorkflowRunRow, 'id' | 'workflowName'>): string {
+  return `workflow:${run.workflowName}:approval:run:${run.id}`;
+}
+
+/**
+ * The decision the agent reported must be this run's own request: its action names this run (set when
+ * the row was written and never changed), it is still pending_approval and in the run's project. Any
+ * other decision a human approved, for another run or anything else, cannot be replayed here.
+ */
+async function pendingDecisionApprovedForRun(pool: Pool, run: WorkflowRunRow): Promise<boolean> {
+  if (run.pendingDecisionId === null) return false;
+  const rows = await query<{ action: string; status: string; project_path: string }>(
+    pool,
+    `SELECT action, status, project_path FROM decisions WHERE id = $1`,
+    [run.pendingDecisionId],
+  );
+  const pending = rows[0];
+  if (
+    !pending || pending.action !== approvalRequestAction(run) || pending.status !== 'pending_approval' ||
+    pending.project_path !== run.projectPath
+  ) {
+    return false;
+  }
+  return isDecisionApproved(pool, run.pendingDecisionId);
+}
+
+async function coveredByStandingApproval(pool: Pool, run: WorkflowRunRow): Promise<boolean> {
+  // The run's risk only escalates: the highest level assessed for its project since the run started, so a
+  // later, milder description (or another run's) can never bring a change under a standing approval.
+  const assessed = await query<{ level: RiskLevel }>(
+    pool,
+    `SELECT level FROM risk_assessments WHERE project_path = $1 AND created_at > $2 ORDER BY created_at DESC`,
+    [run.projectPath, run.startedAt],
+  );
+  if (assessed.length === 0) return false;
+  const order: RiskLevel[] = ['low', 'medium', 'high', 'critical'];
+  const level = assessed.map((r) => r.level).reduce((a, b) => (order.indexOf(b) > order.indexOf(a) ? b : a));
+  const standingId = await findStandingApproval(pool, {
+    projectPath: run.projectPath,
+    workflowName: run.workflowName,
+    riskLevel: level,
+  });
+  if (standingId === null) return false;
+  const action = `${STANDING_COVERAGE_ACTION_PREFIX}:run:${run.id}`;
+  if (!(await hasDecisionSince(pool, run.projectPath, action, run.startedAt))) {
+    await recordDecision(pool, {
+      actor: 'harness-os',
+      action,
+      rationale: `Approval stage of ${run.workflowName} run ${run.id} (risk ${level}) covered by standing approval ${standingId}.`,
+      riskLevel: level,
+      projectPath: run.projectPath,
+      relatedDecisionId: standingId,
+    });
+  }
+  return true;
+}
+
 function approvalStage(): WorkflowStageDefinition {
   return {
     name: 'approval',
-    isComplete: ({ pool, run }) =>
-      run.pendingDecisionId === null ? Promise.resolve(false) : isDecisionApproved(pool, run.pendingDecisionId),
+    isComplete: async ({ pool, run }) =>
+      (await pendingDecisionApprovedForRun(pool, run)) || coveredByStandingApproval(pool, run),
     directive: (run) =>
       run.pendingDecisionId === null
         ? buildDirective(
             'record_pending_approval',
-            `This stage requires human approval. Call record_decision with status "pending_approval", then call ` +
-              `workflow_status again passing the returned decision id.`,
+            `This stage requires human approval. Call record_decision with status "pending_approval" and action ` +
+              `"${approvalRequestAction(run)}", then call workflow_status again passing the returned decision id. ` +
+              `(No standing approval from the owner ` +
+              `covers this run; the owner can grant one with "harness approve --standing".)`,
           )
         : requireHumanApprovalDirective(
             run.pendingDecisionId,

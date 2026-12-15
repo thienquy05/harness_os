@@ -18,7 +18,7 @@ describe('recordDecision', () => {
     expect(result.id).toBe(7);
     expect(query).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO decisions'),
-      ['gate-daemon', 'block_write', 'drift detected', [], 'critical', 'approved', '/fake/project', null],
+      ['gate-daemon', 'block_write', 'drift detected', [], 'critical', 'approved', '/fake/project', null, '[]'],
     );
   });
 
@@ -66,20 +66,18 @@ describe('getDecisionById', () => {
 });
 
 describe('isDecisionApproved', () => {
-  it('is true when the decision itself is approved', async () => {
-    const query = vi.fn().mockResolvedValue({ rows: [{ status: 'approved' }] });
+  it('is true only for a human approve_decision row that references it', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [{ ok: 1 }] });
     const pool = { query } as unknown as Pool;
     expect(await isDecisionApproved(pool, 5)).toBe(true);
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain("action = 'approve_decision'");
+    expect(sql).toContain("actor LIKE 'human:%'");
+    expect(params).toEqual([5]);
   });
 
-  it('is true when a later row references it with related_decision_id and status approved', async () => {
-    const query = vi.fn().mockResolvedValue({ rows: [{ status: 'pending_approval' }, { status: 'approved' }] });
-    const pool = { query } as unknown as Pool;
-    expect(await isDecisionApproved(pool, 5)).toBe(true);
-  });
-
-  it('is false when nothing approved exists for the decision', async () => {
-    const query = vi.fn().mockResolvedValue({ rows: [{ status: 'pending_approval' }] });
+  it('is false when no human approval row references the decision', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [] });
     const pool = { query } as unknown as Pool;
     expect(await isDecisionApproved(pool, 5)).toBe(false);
   });

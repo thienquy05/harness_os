@@ -82,7 +82,7 @@ describe('workflow engine against a real Postgres instance', () => {
 
     // A human runs `harness approve` — a new row referencing the original (§3.5), never an UPDATE.
     await recordDecision(pool, {
-      actor: 'human',
+      actor: 'human:tester',
       action: 'approve_decision',
       rationale: 'approved',
       riskLevel: 'low',

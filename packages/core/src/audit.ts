@@ -13,7 +13,13 @@ export interface DecisionInput {
   constitutionRulesApplied?: string[];
   status?: DecisionStatus;
   relatedDecisionId?: number;
+  /** Structured detail stored in the `approvals` JSONB column (standing-approval scope). */
+  approvals?: unknown[];
 }
+
+/** Rows only a human may write, through the TTY-gated CLI; record_decision refuses them. */
+export const HUMAN_ONLY_ACTIONS = ['approve_decision', 'standing_approval', 'revoke_standing_approval'] as const;
+export const STANDING_COVERAGE_ACTION_PREFIX = 'approval_by_standing';
 
 export interface DecisionRow {
   id: number;
@@ -34,8 +40,8 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
   const rows = await query<{ id: number }>(
     pool,
     `INSERT INTO decisions
-       (actor, action, rationale, constitution_rules_applied, risk_level, status, project_path, related_decision_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       (actor, action, rationale, constitution_rules_applied, risk_level, status, project_path, related_decision_id, approvals)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      RETURNING id`,
     [
       input.actor,
@@ -46,6 +52,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       input.status ?? 'approved',
       input.projectPath,
       input.relatedDecisionId ?? null,
+      JSON.stringify(input.approvals ?? []),
     ],
   );
   return rows[0];
@@ -64,14 +71,18 @@ export async function auditReport(pool: Pool, projectPath: string): Promise<Deci
   );
 }
 
-/** True if `decisionId` is approved directly, or superseded by an approval row referencing it (§3.5). */
+/**
+ * True if a human approved `decisionId` through `harness approve` (§3.5): an `approve_decision` row by a
+ * `human:` actor that references it. The decision's own status, or any agent-written row pointing at it,
+ * proves nothing: record_decision lets an agent write either, and refuses only the human-only rows.
+ */
 export async function isDecisionApproved(pool: Pool, decisionId: number): Promise<boolean> {
-  const rows = await query<{ status: DecisionStatus }>(
+  const rows = await query<{ ok: number }>(
     pool,
-    `SELECT status FROM decisions WHERE id = $1
-     UNION ALL
-     SELECT status FROM decisions WHERE related_decision_id = $1 AND status = 'approved'`,
+    `SELECT 1 AS ok FROM decisions
+     WHERE related_decision_id = $1 AND action = 'approve_decision' AND status = 'approved' AND actor LIKE 'human:%'
+     LIMIT 1`,
     [decisionId],
   );
-  return rows.some((row) => row.status === 'approved');
+  return rows.length > 0;
 }

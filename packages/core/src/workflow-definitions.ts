@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { isDecisionApproved } from './audit.js';
+import { isDecisionApproved, recordDecision, STANDING_COVERAGE_ACTION_PREFIX } from './audit.js';
 import {
   buildDirective,
   invokeAgentDirective,
@@ -9,6 +9,7 @@ import {
 import { query } from './db.js';
 import type { RiskLevel } from './risk.js';
 import { getActiveSpec } from './specs.js';
+import { findStandingApproval } from './standing-approvals.js';
 import { getLatestTestRun } from './test-runs.js';
 import type { WorkflowRunRow } from './workflow-runs.js';
 
@@ -172,17 +173,47 @@ function securityReviewStage(): WorkflowStageDefinition {
  * workflow_status, which persists it onto the run (workflow-runs.ts's
  * setPendingDecisionId) before re-checking isComplete.
  */
+async function coveredByStandingApproval(pool: Pool, run: WorkflowRunRow): Promise<boolean> {
+  // The run's own risk: the latest assessment for its project since the run started (the risk stage).
+  const risk = await query<{ level: RiskLevel }>(
+    pool,
+    `SELECT level FROM risk_assessments WHERE project_path = $1 AND created_at > $2 ORDER BY created_at DESC LIMIT 1`,
+    [run.projectPath, run.startedAt],
+  );
+  if (risk.length === 0) return false;
+  const standingId = await findStandingApproval(pool, {
+    projectPath: run.projectPath,
+    workflowName: run.workflowName,
+    riskLevel: risk[0].level,
+  });
+  if (standingId === null) return false;
+  const action = `${STANDING_COVERAGE_ACTION_PREFIX}:run:${run.id}`;
+  if (!(await hasDecisionSince(pool, run.projectPath, action, run.startedAt))) {
+    await recordDecision(pool, {
+      actor: 'harness-os',
+      action,
+      rationale: `Approval stage of ${run.workflowName} run ${run.id} (risk ${risk[0].level}) covered by standing approval ${standingId}.`,
+      riskLevel: risk[0].level,
+      projectPath: run.projectPath,
+      relatedDecisionId: standingId,
+    });
+  }
+  return true;
+}
+
 function approvalStage(): WorkflowStageDefinition {
   return {
     name: 'approval',
-    isComplete: ({ pool, run }) =>
-      run.pendingDecisionId === null ? Promise.resolve(false) : isDecisionApproved(pool, run.pendingDecisionId),
+    isComplete: async ({ pool, run }) =>
+      (run.pendingDecisionId !== null && (await isDecisionApproved(pool, run.pendingDecisionId))) ||
+      coveredByStandingApproval(pool, run),
     directive: (run) =>
       run.pendingDecisionId === null
         ? buildDirective(
             'record_pending_approval',
             `This stage requires human approval. Call record_decision with status "pending_approval", then call ` +
-              `workflow_status again passing the returned decision id.`,
+              `workflow_status again passing the returned decision id. (No standing approval from the owner ` +
+              `covers this run; the owner can grant one with "harness approve --standing".)`,
           )
         : requireHumanApprovalDirective(
             run.pendingDecisionId,

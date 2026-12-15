@@ -131,6 +131,26 @@ describe('approval stage against a real Postgres instance', () => {
     expect((await workflowStatus(pool, { runId: forged.runId })).stage).toBe('approval');
   });
 
+  it('judges coverage by the highest risk assessed since the run started, not the latest', async () => {
+    const { runId, projectPath } = await atApproval('refund a payment');
+    await assessAndRecordRisk(pool, { projectPath, requestDescription: 'fix a typo in a comment' });
+    await grant(projectPath);
+    expect((await workflowStatus(pool, { runId })).stage).toBe('approval');
+  });
+
+  it("does not accept a human approval of another run's or project's decision", async () => {
+    const first = await atApproval('fix the auth retry loop');
+    const approvedElsewhere = await pendingFor(first.runId, first.projectPath);
+    await recordDecision(pool, {
+      actor: 'human:owner', action: 'approve_decision', rationale: 'ok', riskLevel: 'high',
+      status: 'approved', relatedDecisionId: approvedElsewhere, projectPath: first.projectPath,
+    });
+    const sameProject = await atApproval('fix the auth retry loop', first.projectPath);
+    expect((await workflowStatus(pool, { runId: sameProject.runId, decisionId: approvedElsewhere })).stage).toBe('approval');
+    const otherProject = await atApproval('fix the auth retry loop');
+    expect((await workflowStatus(pool, { runId: otherProject.runId, decisionId: approvedElsewhere })).stage).toBe('approval');
+  });
+
   it('refuses to grant a scope it must never grant', async () => {
     const p = '/fake/scope';
     await expect(grant(p, { maxRisk: 'critical' as never })).rejects.toThrow(/risk/);

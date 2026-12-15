@@ -45,7 +45,7 @@ function fakePool(fixtures: {
       if (text.includes('FROM decisions WHERE id')) {
         const [id] = params as [number];
         const found = (fixtures.decisions ?? []).find((d) => d.id === id);
-        return { rows: found ? [{ status: found.status ?? 'approved' }] : [] };
+        return { rows: found ? [{ status: found.status ?? 'approved', project_path: '/p', created_at: found.created_at }] : [] };
       }
       if (text.includes('FROM decisions')) {
         const [, action, since] = params as [string, string, string];
@@ -184,7 +184,7 @@ describe('approval stage', () => {
     const selfApprovedPool = fakePool({ decisions: [{ id: 7, action: 'x', created_at: PAST, status: 'approved' }] });
     expect(await stage.isComplete({ pool: selfApprovedPool, run: pending })).toBe(false);
 
-    const approvedPool = fakePool({ humanApprovedIds: [7] });
+    const approvedPool = fakePool({ humanApprovedIds: [7], decisions: [{ id: 7, action: 'x', created_at: PAST, status: 'pending_approval' }] });
     expect(await stage.isComplete({ pool: approvedPool, run: pending })).toBe(true);
   });
 

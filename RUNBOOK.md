@@ -120,6 +120,39 @@ SELECT id, rationale FROM decisions WHERE status = 'pending_approval';
 
 against `harness_postgres`.
 
+Only a human `approve_decision` row approves a pending decision: the decision's own status, or an
+agent's row that points at it, never does, and `record_decision` refuses human-only rows.
+
+**You approve every run of a kind anyway:** grant a standing approval once. It covers the approval
+stage of matching `security-change` and/or `hotfix` runs in one project, up to the risk you name
+(`critical` is never covered), until it expires (at most 90 days). Each covered run logs
+`approval_by_standing:run:<id>`, pointing at the standing approval.
+
+```bash
+harness approve --standing --project-path "$HARNESS_PROJECTS_ROOT/<project>" \
+  --workflows security-change,hotfix --max-risk high --days 14
+harness approve --revoke-standing <standing-decision-id>
+```
+
+**You start Claude Code in the workspace folder, not in the project:** a project's own
+`.claude/settings.json` hooks load only for a session started inside it. Register the workspace
+router once in `$HARNESS_PROJECTS_ROOT/.claude/settings.json`; it hands each call to the hooks of
+the governed project it touches (a file inside it, a shell inside it, or a command naming it):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "node \"$HARNESS_HOME/workspace/route-hooks.mjs\" SessionStart" }] }],
+    "PreToolUse": [{ "matcher": "Edit|Write|Bash", "hooks": [{ "type": "command", "command": "node \"$HARNESS_HOME/workspace/route-hooks.mjs\" PreToolUse", "timeout": 600 }] }],
+    "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "node \"$HARNESS_HOME/workspace/route-hooks.mjs\" PostToolUse" }] }],
+    "PostToolUseFailure": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "node \"$HARNESS_HOME/workspace/route-hooks.mjs\" PostToolUseFailure" }] }]
+  }
+}
+```
+
+Write `$HARNESS_HOME` out as the absolute path. A test command is recorded only when the shell sits
+at the project root (`cd <project>` first, as its own call).
+
 **Risk levels are too high for harmless words in one project** (for example
 "financial" in an app that only shows cost estimates): add `risk` overrides to
 that project's `.claude/harness.config.json` (`risk/rubric.md`), then

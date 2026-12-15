@@ -9,7 +9,7 @@ requires human approval before implementation.
 | Stage | Directive action | Advances once... |
 |---|---|---|
 | `risk` | `assess_risk` | any `risk_assessments` row for this project exists after the stage started — no floor ("fast-path (bounded)" per plan §6: bounded by human approval next, not by a risk-level requirement) |
-| `approval` | `record_pending_approval` → `require_human_approval` | same Phase 1 human-ack reuse as `security-change`: Claude records `pending_approval`, reports the id, stage completes once a human runs `harness approve` |
+| `approval` | `record_pending_approval` → `require_human_approval` | same Phase 1 human-ack reuse as `security-change`: Claude records `pending_approval`, reports the id, stage completes once a human runs `harness approve`. Also completes, with no pending decision, when a live standing approval (`harness approve --standing`) covers this workflow at the run's assessed risk (never `critical`); the covering approval is logged as `approval_by_standing:run:<id>` |
 | `implement` | `invoke_skill` (`orch-fix-defect`) | a `decisions` row with `action = "workflow:hotfix:implement"` — self-report |
 | `finalize` | `record_decision_checkpoint` | a `decisions` row with `action = "workflow:hotfix:finalize"` — self-report; the directive text notes this is a **retroactive audit note** for a fast-path fix (plan §6), not a pre-fix review |
 

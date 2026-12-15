@@ -82,6 +82,26 @@ describe('workspace hook router', () => {
     expect(write(join(ws, 'GOV', 'src', 'a.ts'), { STUB_EXIT: '2' }).status).toBe(2);
   });
 
+  // The project's hooks match gated globs against the path as written, so they get it in the registered
+  // spelling: an alias or case variant must not turn src/a.ts into ../alias/src/a.ts or SRC/a.ts.
+  it("hands the hook the file in the project's registered spelling", async () => {
+    await symlink(join(ws, 'gov'), join(ws, 'alias'));
+    write(join(ws, 'alias', 'src', 'a.ts'));
+    if (process.platform === 'darwin') write(join(ws, 'GOV', 'src', 'b.ts'));
+    const logged = await readFile(log, 'utf8');
+    expect(logged).toContain(`"file_path":"${join(ws, 'gov', 'src', 'a.ts')}"`);
+    if (process.platform === 'darwin') expect(logged).toContain(`"file_path":"${join(ws, 'gov', 'src', 'b.ts')}"`);
+  });
+
+  it('blocks a write into a worktree of a governed project that lives outside the project', async () => {
+    const admin = join(ws, 'gov', '.git', 'worktrees', 'x');
+    await mkdir(admin, { recursive: true });
+    await writeFile(join(admin, 'commondir'), '../..\n');
+    await mkdir(join(ws, 'outside', 'src'), { recursive: true });
+    await writeFile(join(ws, 'outside', '.git'), `gitdir: ${admin}\n`);
+    expect(write(join(ws, 'outside', 'src', 'a.ts')).status).toBe(2);
+  });
+
   it("sends every Bash call to every registered project's hooks, wherever its shell and whatever it names", async () => {
     const commands: Array<[string, string]> = [
       [ws, 'ls plain'],
@@ -103,8 +123,10 @@ describe('workspace hook router', () => {
     expect(route('PostToolUse', { tool_name: 'Bash', cwd: ws, tool_input: { command: 'ls' } }).status).toBe(2);
   });
 
-  it('fails closed without a readable registry or payload', async () => {
+  it('fails closed without a readable, non-empty registry or payload', async () => {
     expect(route('PreToolUse', 'not json').status).toBe(2);
+    await writeFile(registry, JSON.stringify({ projects: [] }));
+    expect(route('PreToolUse', { tool_name: 'Bash', cwd: ws, tool_input: { command: 'ls' } }).status).toBe(2);
     expect(route('PreToolUse', { tool_name: 'Bash', cwd: ws, tool_input: { command: 'ls' } }, { HARNESS_ROUTER_REGISTRY: join(ws, 'missing.json') }).status).toBe(2);
   });
 

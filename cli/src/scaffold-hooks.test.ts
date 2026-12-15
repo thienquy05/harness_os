@@ -711,6 +711,20 @@ describe('hooks across Claude Code worktrees', () => {
     expect(r.stderr).toContain('.claude/worktrees/side/src/a.ts');
   });
 
+  // Trusted history is the main checkout's HEAD and remote-tracking tips before the call, for every
+  // checkout: a branch an earlier call pointed at crafted content (plumbing writes no working-tree file,
+  // so nothing was flagged then) is not trusted by being checked out now, new worktree or old.
+  it('flags checking out, in an existing worktree, a branch that is not on trusted history', async () => {
+    await writeFile(join(worktree, 'src', 'a.ts'), 'export const a = 24;\n');
+    spawnSync('git', ['commit', '-qam', 'crafted'], { cwd: worktree });
+    spawnSync('git', ['checkout', '-q', '--detach', 'HEAD~1'], { cwd: worktree });
+    expect(bash(project, 'PreToolUse', worktree, 'git checkout -q w', 'w17').status).toBe(0);
+    spawnSync('git', ['checkout', '-q', 'w'], { cwd: worktree });
+    const r = bash(project, 'PostToolUse', worktree, 'git checkout -q w', 'w17', { STUB_GATE_EXIT: '1' });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('.claude/worktrees/w/src/a.ts');
+  });
+
   it('still flags a worktree file the same call changed after checking out an existing commit there', async () => {
     await writeFile(join(worktree, 'src', 'a.ts'), 'export const a = 21;\n');
     spawnSync('git', ['commit', '-qam', 'w change'], { cwd: worktree });

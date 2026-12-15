@@ -15,7 +15,7 @@
 // - Anything that keeps enforcement from completing blocks (exit 2): an unreadable payload or registry,
 //   a missing hook script, or a hook that fails in any way.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,8 +31,8 @@ function failClosed(message) {
   process.exit(2);
 }
 
-// The real path of p: its nearest existing ancestor resolved through symlinks, plus the rest; folded to
-// lower case on macOS, whose default disk ignores case.
+// p's real path (its nearest existing ancestor resolved through symlinks, plus the rest) and the key it
+// is compared by: folded to lower case on macOS, whose default disk ignores case.
 function canonical(p) {
   let head = resolve(p);
   const rest = [];
@@ -40,8 +40,25 @@ function canonical(p) {
     rest.unshift(basename(head));
     head = dirname(head);
   }
-  const real = join(realpathSync(head), ...rest);
-  return process.platform === 'darwin' ? real.toLowerCase() : real;
+  const real = join(realpathSync.native(head), ...rest);
+  return { real, key: process.platform === 'darwin' ? real.toLowerCase() : real };
+}
+
+// The main checkout of the linked git worktree p lies in, or null: from the nearest .git file's gitdir
+// and its commondir (git's own layout).
+function linkedMainOf(p) {
+  for (let dir = dirname(p); dirname(dir) !== dir; dir = dirname(dir)) {
+    const dotGit = join(dir, '.git');
+    if (!existsSync(dotGit)) continue;
+    if (!statSync(dotGit).isFile()) return null;
+    try {
+      const admin = resolve(dir, /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8'))?.[1]?.trim() ?? '');
+      return dirname(resolve(admin, readFileSync(join(admin, 'commondir'), 'utf8').trim()));
+    } catch {
+      return null; // a submodule or other .git file without a commondir: not a linked worktree
+    }
+  }
+  return null;
 }
 
 function main() {
@@ -60,11 +77,15 @@ function main() {
   let projects;
   try {
     projects = JSON.parse(readFileSync(registryPath, 'utf8')).projects;
-    if (!Array.isArray(projects) || !projects.every((p) => typeof p === 'string' && p.startsWith('/'))) throw new Error();
+    if (!Array.isArray(projects) || projects.length === 0 || !projects.every((p) => typeof p === 'string' && p.startsWith('/'))) {
+      throw new Error();
+    }
   } catch {
     failClosed(`Could not read the governed-project registry ${registryPath} ({"projects": ["/abs/path", ...]}).`);
   }
-  const roots = projects.map((path) => ({ path, key: canonical(path) }));
+  const roots = projects.map((path) => ({ path, ...canonical(path) }));
+  const rootOf = (key) => roots.find((r) => key === r.key || key.startsWith(`${r.key}${sep}`));
+  let input = raw;
 
   let targets;
   if (event === 'SessionStart') {
@@ -74,8 +95,19 @@ function main() {
   } else {
     const file = payload.tool_input?.file_path;
     if (typeof file !== 'string' || file === '') return 0;
-    const key = canonical(resolve(payload.cwd || process.cwd(), file));
-    targets = roots.filter((r) => key === r.key || key.startsWith(`${r.key}${sep}`));
+    const target = canonical(resolve(payload.cwd || process.cwd(), file));
+    const root = rootOf(target.key);
+    if (!root) {
+      const main = linkedMainOf(target.real);
+      if (main && rootOf(canonical(main).key)) {
+        failClosed(`${file} is in a worktree of a governed project outside its .claude/worktrees/ folder; use that folder.`);
+      }
+      return 0;
+    }
+    // The hooks match gated globs against the path as written: hand them the registered spelling.
+    payload.tool_input.file_path = join(root.path, target.real.slice(root.real.length + 1));
+    input = JSON.stringify(payload);
+    targets = [root];
   }
 
   const cwd = typeof payload.cwd === 'string' && existsSync(payload.cwd) ? payload.cwd : process.cwd();
@@ -86,7 +118,9 @@ function main() {
       if (event === 'SessionStart') continue;
       failClosed(`${path} is governed by harness-os but has no .claude/hooks/${script}.`);
     }
-    const r = spawnSync('bash', [hook], { input: raw, cwd, encoding: 'utf8', env: process.env });
+    const r = spawnSync('bash', [hook], {
+      input, cwd, encoding: 'utf8', env: process.env, timeout: event === 'PreToolUse' ? 590_000 : 120_000,
+    });
     process.stdout.write(r.stdout ?? '');
     process.stderr.write(r.stderr ?? '');
     if (event !== 'SessionStart' && (r.error || r.status !== 0)) {

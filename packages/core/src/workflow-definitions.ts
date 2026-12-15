@@ -173,28 +173,27 @@ function securityReviewStage(): WorkflowStageDefinition {
  * workflow_status, which persists it onto the run (workflow-runs.ts's
  * setPendingDecisionId) before re-checking isComplete.
  */
+/** The action an approval request must carry: it names its run, in an append-only row. */
+export function approvalRequestAction(run: Pick<WorkflowRunRow, 'id' | 'workflowName'>): string {
+  return `workflow:${run.workflowName}:approval:run:${run.id}`;
+}
+
 /**
- * The decision the agent reported must be this run's own request: still pending_approval, in the run's
- * project, recorded since the run started. Otherwise an approval a human gave earlier, for something
- * else, could be replayed to pass this stage.
+ * The decision the agent reported must be this run's own request: its action names this run (set when
+ * the row was written and never changed), it is still pending_approval and in the run's project. Any
+ * other decision a human approved, for another run or anything else, cannot be replayed here.
  */
 async function pendingDecisionApprovedForRun(pool: Pool, run: WorkflowRunRow): Promise<boolean> {
   if (run.pendingDecisionId === null) return false;
-  const rows = await query<{ status: string; project_path: string; created_at: string | Date }>(
+  const rows = await query<{ action: string; status: string; project_path: string }>(
     pool,
-    `SELECT status, project_path, created_at FROM decisions WHERE id = $1`,
+    `SELECT action, status, project_path FROM decisions WHERE id = $1`,
     [run.pendingDecisionId],
   );
   const pending = rows[0];
-  const claimedElsewhere = await query(
-    pool,
-    'SELECT 1 FROM workflow_runs WHERE pending_decision_id = $1 AND id <> $2 LIMIT 1',
-    [run.pendingDecisionId, run.id],
-  );
   if (
-    claimedElsewhere.length > 0 ||
-    !pending || pending.status !== 'pending_approval' || pending.project_path !== run.projectPath ||
-    new Date(pending.created_at).getTime() < new Date(run.startedAt).getTime()
+    !pending || pending.action !== approvalRequestAction(run) || pending.status !== 'pending_approval' ||
+    pending.project_path !== run.projectPath
   ) {
     return false;
   }
@@ -241,8 +240,9 @@ function approvalStage(): WorkflowStageDefinition {
       run.pendingDecisionId === null
         ? buildDirective(
             'record_pending_approval',
-            `This stage requires human approval. Call record_decision with status "pending_approval", then call ` +
-              `workflow_status again passing the returned decision id. (No standing approval from the owner ` +
+            `This stage requires human approval. Call record_decision with status "pending_approval" and action ` +
+              `"${approvalRequestAction(run)}", then call workflow_status again passing the returned decision id. ` +
+              `(No standing approval from the owner ` +
               `covers this run; the owner can grant one with "harness approve --standing".)`,
           )
         : requireHumanApprovalDirective(

@@ -50,7 +50,7 @@ describe('approval stage against a real Postgres instance', () => {
 
   async function pendingFor(runId: number, projectPath: string) {
     const { id } = await recordDecision(pool, {
-      actor: 'claude-code', action: 'workflow:hotfix:approval', rationale: 'needs sign-off',
+      actor: 'claude-code', action: `workflow:hotfix:approval:run:${runId}`, rationale: 'needs sign-off',
       riskLevel: 'high', status: 'pending_approval', projectPath,
     });
     await workflowStatus(pool, { runId, decisionId: id });
@@ -73,7 +73,7 @@ describe('approval stage against a real Postgres instance', () => {
   it('does not accept an agent decision recorded as approved in place of a pending one', async () => {
     const { runId, projectPath } = await atApproval('fix the auth retry loop');
     const { id } = await recordDecision(pool, {
-      actor: 'claude-code', action: 'workflow:hotfix:approval', rationale: 'self-approved', riskLevel: 'high', projectPath,
+      actor: 'claude-code', action: `workflow:hotfix:approval:run:${runId}`, rationale: 'self-approved', riskLevel: 'high', projectPath,
     });
     expect((await workflowStatus(pool, { runId, decisionId: id })).stage).toBe('approval');
   });
@@ -162,6 +162,24 @@ describe('approval stage against a real Postgres instance', () => {
     });
     expect((await workflowStatus(pool, { runId: b.runId, decisionId: requestA })).stage).toBe('approval');
     expect((await workflowStatus(pool, { runId: a.runId })).stage).toBe('implement');
+  });
+
+  it("binds a request to the run its action names: claim order and re-claims don't move it", async () => {
+    const projectPath = '/fake/binding';
+    const a = await atApproval('fix the auth retry loop', projectPath);
+    const b = await atApproval('fix the auth retry loop', projectPath);
+    const { id: requestA } = await recordDecision(pool, {
+      actor: 'claude-code', action: `workflow:hotfix:approval:run:${a.runId}`, rationale: 'A needs sign-off',
+      riskLevel: 'high', status: 'pending_approval', projectPath,
+    });
+    await recordDecision(pool, {
+      actor: 'human:owner', action: 'approve_decision', rationale: 'ok', riskLevel: 'high',
+      status: 'approved', relatedDecisionId: requestA, projectPath,
+    });
+    // B reports A's request first, then A re-points its own claim elsewhere: B still never passes.
+    expect((await workflowStatus(pool, { runId: b.runId, decisionId: requestA })).stage).toBe('approval');
+    expect((await workflowStatus(pool, { runId: a.runId, decisionId: requestA })).stage).toBe('implement');
+    expect((await workflowStatus(pool, { runId: b.runId, decisionId: requestA })).stage).toBe('approval');
   });
 
   it('refuses to grant a scope it must never grant', async () => {

@@ -209,7 +209,7 @@ cd db && HARNESS_PROJECTS_ROOT=$HOME/projects docker compose up -d
 
 **Known limits (documented in `plan/IMPLEMENTATION_PLAN.md` §11–12):**
 - **RED gate is project-wide**, not per file: any recent failing test opens the gate for any gated write (Open Item #14).
-- **A branch crafted with git plumbing in one Bash call and checked out in a later one** is not flagged in the session's own checkout (switching between existing local branches stays quiet); in any other checkout (worktrees) only history the main checkout or a remote already had is exempt.
+- **A branch crafted with git plumbing in one Bash call and checked out in a later one** is not flagged in the session's own checkout (switching between existing local branches stays quiet); in any other checkout (worktrees) only history the main checkout already had is exempt.
 - **Standing approvals trust the run's assessed risk**, which comes from the agent's description of the change: grant them to workflows that have an independent review before approval (`security-change`), and keep `--max-risk` as low as your pattern allows.
 - **Bash write detection is a heuristic** (`>`, `>>`, `sed -i`, `tee`). The git-based revert backstop currently only covers the three tracked config files, not all source (Open Item #8).
 - **Self-reported stages**: workflow `implement`/`finalize` and `validate_coverage`'s percentage are trusted (Open Item #15).

@@ -725,6 +725,17 @@ describe('hooks across Claude Code worktrees', () => {
     expect(r.stderr).toContain('.claude/worktrees/w/src/a.ts');
   });
 
+  it('does not trust a remote-tracking ref, which a call can point anywhere', async () => {
+    await writeFile(join(worktree, 'src', 'a.ts'), 'export const a = 25;\n');
+    spawnSync('git', ['commit', '-qam', 'crafted'], { cwd: worktree });
+    spawnSync('git', ['update-ref', 'refs/remotes/origin/crafted', 'HEAD'], { cwd: worktree });
+    spawnSync('git', ['checkout', '-q', '--detach', 'HEAD~1'], { cwd: worktree });
+    expect(bash(project, 'PreToolUse', worktree, 'git checkout -q origin/crafted', 'w18').status).toBe(0);
+    spawnSync('git', ['checkout', '-q', '--detach', 'origin/crafted'], { cwd: worktree });
+    const r = bash(project, 'PostToolUse', worktree, 'git checkout -q origin/crafted', 'w18', { STUB_GATE_EXIT: '1' });
+    expect(r.status).toBe(2);
+  });
+
   it('still flags a worktree file the same call changed after checking out an existing commit there', async () => {
     await writeFile(join(worktree, 'src', 'a.ts'), 'export const a = 21;\n');
     spawnSync('git', ['commit', '-qam', 'w change'], { cwd: worktree });

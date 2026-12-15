@@ -85,12 +85,7 @@ export async function workflowStatus(pool: Pool, input: WorkflowStatusInput): Pr
     throw new UnknownWorkflowError(run.workflowName);
   }
 
-  // A pending decision belongs to the first run that reports it: another run reusing its id (and so its
-  // human approval) is ignored, and that run keeps waiting for its own.
-  const claimedElsewhere =
-    input.decisionId !== undefined &&
-    (await pool.query('SELECT 1 FROM workflow_runs WHERE pending_decision_id = $1 AND id <> $2 LIMIT 1', [input.decisionId, run.id])).rows.length > 0;
-  if (input.decisionId !== undefined && !claimedElsewhere) {
+  if (input.decisionId !== undefined) {
     await setPendingDecisionId(pool, run.id, input.decisionId);
     run = await getWorkflowRun(pool, run.id);
     if (!run) {

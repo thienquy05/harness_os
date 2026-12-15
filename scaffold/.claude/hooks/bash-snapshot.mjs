@@ -180,14 +180,9 @@ if (mode === 'save') {
   const globs = gatedGlobs();
   const modes = Object.fromEntries(CONFIG_FILES.map((p) => [p, lstatOrNull(join(project, p))?.mode ?? null]));
   const heads = Object.fromEntries(checkouts(project).map((root) => [root, headOf(root)]));
-  // Trusted history: what the main checkout had and what remotes hold, before the call.
-  let remotes = [];
-  try {
-    remotes = git(['for-each-ref', '--format=%(objectname)', 'refs/remotes']).toString().split('\n').filter(Boolean);
-  } catch {
-    remotes = [];
-  }
-  const trusted = [headOf(mainCheckout(project)), ...remotes].filter(Boolean);
+  // Trusted history: what the main checkout had before the call. Not other refs, remote-tracking ones
+  // included: a call can point any of them at crafted content with git update-ref.
+  const trusted = [headOf(mainCheckout(project))].filter(Boolean);
   writeFileSync(stateFile, JSON.stringify({ head: head(), heads, trusted, tips: tips(), globs, modes, files: hashes([...new Set([...CONFIG_FILES, ...listGated(globs)])]) }));
 } else if (mode === 'compare') {
   if (!existsSync(stateFile)) process.exit(0);
@@ -210,7 +205,7 @@ if (mode === 'save') {
         ok = now !== '' && now !== (beforeHeads[root] ?? null) && before.tips.length > 0 &&
           gitIn(root, ['rev-list', '--max-count=1', now, '--not', ...before.tips]).toString().trim() === '';
         // Another checkout (a worktree, new or old) is exempt only at trusted history: the main checkout's
-        // HEAD or a remote-tracking tip before the call. A ref an earlier call made can point at crafted
+        // HEAD before the call. A ref an earlier call made can point at crafted
         // content. ponytail: the hooks' own checkout keeps the wider "any ref that existed" rule, so that
         // switching between local branches raises nothing; a branch crafted with plumbing and checked out
         // in a later call is the known gap (README, Known limits).

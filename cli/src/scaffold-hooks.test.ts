@@ -698,6 +698,19 @@ describe('hooks across Claude Code worktrees', () => {
     expect(r.status).toBe(0);
   });
 
+  // A brand-new checkout is exempt only at history the main checkout already had: a ref the agent made
+  // earlier (commit-tree + update-ref, never a working-tree write) must not launder files into a worktree.
+  it("flags a new worktree created at a commit that is not on the main checkout's history", async () => {
+    await writeFile(join(worktree, 'src', 'a.ts'), 'export const a = 23;\n');
+    spawnSync('git', ['commit', '-qam', 'side work'], { cwd: worktree });
+    const side = join(project, '.claude', 'worktrees', 'side');
+    expect(bash(project, 'PreToolUse', project, 'git worktree add --detach side w', 'w16').status).toBe(0);
+    git('worktree', 'add', '-q', '--detach', side, 'w');
+    const r = bash(project, 'PostToolUse', project, 'git worktree add --detach side w', 'w16', { STUB_GATE_EXIT: '1' });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('.claude/worktrees/side/src/a.ts');
+  });
+
   it('still flags a worktree file the same call changed after checking out an existing commit there', async () => {
     await writeFile(join(worktree, 'src', 'a.ts'), 'export const a = 21;\n');
     spawnSync('git', ['commit', '-qam', 'w change'], { cwd: worktree });

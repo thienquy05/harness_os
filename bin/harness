@@ -87,7 +87,8 @@ cmd_approve() {
   require_tty approve
   [ $# -gt 0 ] || { echo 'Usage: harness approve <decision-id> | --standing ... | --revoke-standing <id>' >&2; exit 2; }
 
-  docker exec -it "$HARNESS_DAEMON_NAME" node cli/dist/approve.js "$@"
+  # USER names the approver in the audit log (the container has no login of its own).
+  docker exec -it -e USER="${USER:-unknown-human}" "$HARNESS_DAEMON_NAME" node cli/dist/approve.js "$@"
 }
 
 case "${1:-}" in

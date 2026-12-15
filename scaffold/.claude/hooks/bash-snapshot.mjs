@@ -13,7 +13,7 @@
 // The state lives in the repo's git dir, one file per tool_use_id, so parallel Bash calls don't collide.
 // Content is kept as raw git blobs (`hash-object -w --no-filters`): no line-ending or clean filter, so a
 // change of bytes is always seen and a config file is put back byte for byte (Codex, round 5).
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   existsSync,
@@ -34,7 +34,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { checkouts } from './checkouts.mjs';
+import { checkouts, mainCheckout } from './checkouts.mjs';
 
 const CONFIG_FILES = ['.claude/harness.config.json', '.claude/hooks/enforce-gate.sh', '.claude/settings.json'];
 const STALE_MS = 24 * 60 * 60 * 1000; // a blocked call never reaches its post hook; its state goes after a day
@@ -180,7 +180,8 @@ if (mode === 'save') {
   const globs = gatedGlobs();
   const modes = Object.fromEntries(CONFIG_FILES.map((p) => [p, lstatOrNull(join(project, p))?.mode ?? null]));
   const heads = Object.fromEntries(checkouts(project).map((root) => [root, headOf(root)]));
-  writeFileSync(stateFile, JSON.stringify({ head: head(), heads, tips: tips(), globs, modes, files: hashes([...new Set([...CONFIG_FILES, ...listGated(globs)])]) }));
+  const main = mainCheckout(project);
+  writeFileSync(stateFile, JSON.stringify({ head: head(), heads, main, mainHead: headOf(main), tips: tips(), globs, modes, files: hashes([...new Set([...CONFIG_FILES, ...listGated(globs)])]) }));
 } else if (mode === 'compare') {
   if (!existsSync(stateFile)) process.exit(0);
   const before = JSON.parse(readFileSync(stateFile, 'utf8'));
@@ -201,6 +202,12 @@ if (mode === 'save') {
       try {
         ok = now !== '' && now !== (beforeHeads[root] ?? null) && before.tips.length > 0 &&
           gitIn(root, ['rev-list', '--max-count=1', now, '--not', ...before.tips]).toString().trim() === '';
+        // A checkout that did not exist before the call is exempt only at history the main checkout
+        // already had (a worktree made from it), not at any ref an earlier call could have crafted.
+        if (ok && !(root in beforeHeads)) {
+          ok = Boolean(before.mainHead) &&
+            spawnSync('git', ['merge-base', '--is-ancestor', now, before.mainHead], { cwd: root, stdio: 'ignore' }).status === 0;
+        }
       } catch {
         ok = false;
       }

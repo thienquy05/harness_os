@@ -135,23 +135,35 @@ harness approve --revoke-standing <standing-decision-id>
 ```
 
 **You start Claude Code in the workspace folder, not in the project:** a project's own
-`.claude/settings.json` hooks load only for a session started inside it. Register the workspace
-router once in `$HARNESS_PROJECTS_ROOT/.claude/settings.json`; it hands each call to the hooks of
-the governed project it touches (a file inside it, a shell inside it, or a command naming it):
+`.claude/settings.json` hooks load only for a session started inside it. Install the workspace router
+once, where the agent cannot write, with a registry of the governed projects:
+
+```bash
+mkdir -p ~/.claude/hooks/harness-router
+cp "$HARNESS_HOME/workspace/route-hooks.mjs" ~/.claude/hooks/harness-router/
+echo '{"projects": ["'"$HARNESS_PROJECTS_ROOT"'/<project>"]}' > ~/.claude/hooks/harness-router/governed.json
+```
+
+and register it in `$HARNESS_PROJECTS_ROOT/.claude/settings.json`:
 
 ```json
 {
   "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "node \"$HARNESS_HOME/workspace/route-hooks.mjs\" SessionStart" }] }],
-    "PreToolUse": [{ "matcher": "Edit|Write|Bash", "hooks": [{ "type": "command", "command": "node \"$HARNESS_HOME/workspace/route-hooks.mjs\" PreToolUse", "timeout": 600 }] }],
-    "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "node \"$HARNESS_HOME/workspace/route-hooks.mjs\" PostToolUse" }] }],
-    "PostToolUseFailure": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "node \"$HARNESS_HOME/workspace/route-hooks.mjs\" PostToolUseFailure" }] }]
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/hooks/harness-router/route-hooks.mjs\" SessionStart" }] }],
+    "PreToolUse": [{ "matcher": "Edit|Write|Bash", "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/hooks/harness-router/route-hooks.mjs\" PreToolUse", "timeout": 600 }] }],
+    "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/hooks/harness-router/route-hooks.mjs\" PostToolUse" }] }],
+    "PostToolUseFailure": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/hooks/harness-router/route-hooks.mjs\" PostToolUseFailure" }] }]
   }
 }
 ```
 
-Write `$HARNESS_HOME` out as the absolute path. A test command is recorded only when the shell sits
-at the project root (`cd <project>` first, as its own call).
+An Edit/Write goes to the project its real path lies in; every Bash call goes to every registered
+project's hooks (command text cannot show what a program touches). A missing hook script, an unreadable
+registry or a failing hook blocks. A test command is recorded only when the shell sits at the project
+root (`cd <project>` first, as its own call). Re-copy the router after updating harness-os.
+
+Standing approvals and the TTY check rely on the agent having no Docker access (Claude Code's sandbox
+denies the Docker socket): approve any unsandboxed `docker` command from the agent with that in mind.
 
 **Risk levels are too high for harmless words in one project** (for example
 "financial" in an app that only shows cost estimates): add `risk` overrides to

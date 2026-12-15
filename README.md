@@ -212,7 +212,7 @@ cd db && HARNESS_PROJECTS_ROOT=$HOME/projects docker compose up -d
 - **Bash write detection is a heuristic** (`>`, `>>`, `sed -i`, `tee`). The git-based revert backstop currently only covers the three tracked config files, not all source (Open Item #8).
 - **Self-reported stages**: workflow `implement`/`finalize` and `validate_coverage`'s percentage are trusted (Open Item #15).
 - **Projects must live under `$HARNESS_PROJECTS_ROOT`**; the daemon can't see anywhere else (Open Item #11).
-- Start Claude Code from the **project root**, or from the folder holding your projects with the workspace router (`workspace/route-hooks.mjs`, see RUNBOOK) registered there; from a subdirectory the project looks uninitialized (fails closed, Open Item #17). The router routes Bash calls whose shell is inside a project or whose command names it; a command that reaches a project any other way is not routed.
+- Start Claude Code from the **project root**, or from the folder holding your projects with the workspace router (`workspace/route-hooks.mjs`, see RUNBOOK) installed; from a subdirectory the project looks uninitialized (fails closed, Open Item #17).
 - "Limited approval" for `hotfix` is the same mechanism as full approval; nothing narrows its scope.
 - Default DB credentials in `docker-compose.yml` are for local use only. The DB has no host port, but change them if you expose it.
 - Hook enforcement needs Docker running on the host, and Claude Code's `Bash` access to `docker exec`.

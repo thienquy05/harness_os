@@ -186,7 +186,13 @@ async function pendingDecisionApprovedForRun(pool: Pool, run: WorkflowRunRow): P
     [run.pendingDecisionId],
   );
   const pending = rows[0];
+  const claimedElsewhere = await query(
+    pool,
+    'SELECT 1 FROM workflow_runs WHERE pending_decision_id = $1 AND id <> $2 LIMIT 1',
+    [run.pendingDecisionId, run.id],
+  );
   if (
+    claimedElsewhere.length > 0 ||
     !pending || pending.status !== 'pending_approval' || pending.project_path !== run.projectPath ||
     new Date(pending.created_at).getTime() < new Date(run.startedAt).getTime()
   ) {

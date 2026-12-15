@@ -151,6 +151,19 @@ describe('approval stage against a real Postgres instance', () => {
     expect((await workflowStatus(pool, { runId: otherProject.runId, decisionId: approvedElsewhere })).stage).toBe('approval');
   });
 
+  it("does not let an overlapping run in the same project reuse another run's approved request", async () => {
+    const projectPath = '/fake/overlap';
+    const a = await atApproval('fix the auth retry loop', projectPath);
+    const b = await atApproval('fix the auth retry loop', projectPath);
+    const requestA = await pendingFor(a.runId, projectPath);
+    await recordDecision(pool, {
+      actor: 'human:owner', action: 'approve_decision', rationale: 'ok', riskLevel: 'high',
+      status: 'approved', relatedDecisionId: requestA, projectPath,
+    });
+    expect((await workflowStatus(pool, { runId: b.runId, decisionId: requestA })).stage).toBe('approval');
+    expect((await workflowStatus(pool, { runId: a.runId })).stage).toBe('implement');
+  });
+
   it('refuses to grant a scope it must never grant', async () => {
     const p = '/fake/scope';
     await expect(grant(p, { maxRisk: 'critical' as never })).rejects.toThrow(/risk/);

@@ -30,7 +30,7 @@ function fakePool(fixtures: {
 }): Pool {
   return {
     query: async (text: string, params: unknown[] = []) => {
-      if (text.includes("'standing_approval'")) return { rows: [] };
+      if (text.includes("'standing_approval'") || text.includes('FROM workflow_runs')) return { rows: [] };
       if (text.includes('related_decision_id = $1')) {
         return { rows: (fixtures.humanApprovedIds ?? []).includes(params[0] as number) ? [{ ok: 1 }] : [] };
       }

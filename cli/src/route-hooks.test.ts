@@ -115,6 +115,71 @@ describe('workspace hook router', () => {
     expect(await calls()).toEqual(Array(3).fill(['gov:enforce-gate.sh', 'gov:post-bash-revert.sh']).flat());
   });
 
+  // Codex edits files with apply_patch: no file_path, the files are named in the patch text.
+  const patch = (body: string[], env: Record<string, string> = {}, cwd = ws) =>
+    route('PreToolUse', { tool_name: 'apply_patch', cwd, tool_input: { command: ['*** Begin Patch', ...body, '*** End Patch'].join('\n') } }, env);
+
+  it('gates every governed file an apply_patch names, as an Edit in the registered spelling', async () => {
+    const body = [
+      '*** Add File: gov/src/new.ts', '+x',
+      '*** Update File: plain/src/a.ts', '*** Move to: gov/src/moved.ts', '@@', '-a', '+b',
+      `*** Delete File: ${join(ws, 'gov', 'src', 'gone.ts')}`,
+      '*** Update File: gov/src/with space.ts', '@@', '-a', '+b',
+    ];
+    expect(patch(body).status).toBe(0);
+    const logged = (await readFile(log, 'utf8')).split('\n').filter(Boolean);
+    expect(logged.map((l) => /"file_path":"([^"]+)"/.exec(l)?.[1])).toEqual(
+      ['new.ts', 'moved.ts', 'gone.ts', 'with space.ts'].map((f) => join(ws, 'gov', 'src', f)),
+    );
+    for (const l of logged) expect(l).toMatch(/^gov:enforce-gate\.sh .*"tool_name":"Edit"/);
+  });
+
+  it('blocks an apply_patch when the gate blocks any of its files, and leaves other repos alone', () => {
+    const mixed = ['*** Add File: plain/a.ts', '+x', '*** Add File: gov/src/a.ts', '+x'];
+    expect(patch(mixed, { STUB_EXIT: '2' }).status).toBe(2);
+    expect(patch(['*** Add File: src/a.ts', '+x'], { STUB_EXIT: '2' }, join(ws, 'gov')).status).toBe(2);
+    expect(patch(['*** Add File: plain/a.ts', '+*** Add File: gov/src/a.ts'], { STUB_EXIT: '2' }).status).toBe(0);
+  });
+
+  // Codex splits a patch on \n only, trims Unicode white space (U+0085 included, which \s lacks) around a
+  // line, and keeps extra spaces at the start of a path. Reading any of it differently hides a file.
+  it('reads the patch headers exactly as Codex does', async () => {
+    const target = join(ws, 'gov', 'src', 'a.ts');
+    for (const line of [
+      '  *** Add File: gov/src/a.ts\r',
+      '\u0085*** Add File: gov/src/a.ts',
+      '*** Add File: gov/src/a.ts\u0085',
+      '*** Add File: plain/z\u2028/../../gov/src/a.ts',
+      '*** Add File: plain/z\r/../../gov/src/a.ts',
+      '*** Add File:  /../gov/src/a.ts',
+    ]) {
+      await writeFile(log, '');
+      patch(['*** Add File: plain/ok.txt', '+x', line, '+x']);
+      expect(await readFile(log, 'utf8'), JSON.stringify(line)).toContain(`"file_path":"${target}"`);
+    }
+  });
+
+  it('blocks a write through a dangling symlink, whose target it cannot resolve', async () => {
+    await symlink(join(ws, 'gov', 'src', 'new.ts'), join(ws, 'plain', 'd.ts'));
+    expect(write(join(ws, 'plain', 'd.ts')).status).toBe(2);
+    expect(patch(['*** Add File: plain/d.ts', '+x']).status).toBe(2);
+  });
+
+  it('stops at the first hook that cannot run to the end, so time limits do not add up', async () => {
+    await writeFile(join(ws, 'gov', '.claude', 'hooks', 'enforce-gate.sh'), '#!/bin/bash\necho hung >> "$ROUTER_LOG"\nsleep 5\n');
+    const started = Date.now();
+    const env = { HARNESS_ROUTER_TIMEOUT_MS: '300' };
+    expect(patch(['*** Add File: gov/src/a.ts', '+x', '*** Add File: gov/src/b.ts', '+x'], env).status).toBe(2);
+    expect(await calls()).toEqual(['hung']);
+    expect(Date.now() - started).toBeLessThan(4000);
+  });
+
+  it('fails closed on an apply_patch whose files it cannot read', () => {
+    expect(patch(['nothing here']).status).toBe(2);
+    expect(route('PreToolUse', { tool_name: 'apply_patch', cwd: ws, tool_input: {} }).status).toBe(2);
+    expect(route('PreToolUse', { tool_name: 'apply_patch', cwd: ws, tool_input: { command: ['apply_patch', 'x'] } }).status).toBe(2);
+  });
+
   it('blocks when a registered project has lost a hook script', async () => {
     await unlink(join(ws, 'gov', '.claude', 'hooks', 'enforce-gate.sh'));
     expect(write(join(ws, 'gov', 'src', 'a.ts')).status).toBe(2);

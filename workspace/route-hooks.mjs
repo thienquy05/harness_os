@@ -12,10 +12,12 @@
 // - Every Bash call goes to every governed project's hooks: command text cannot show which project a
 //   program will touch. An Edit/Write goes to the project its real path lies in (symlinks resolved,
 //   case-insensitive on macOS).
-// - Anything that keeps enforcement from completing blocks (exit 2): an unreadable payload or registry,
-//   a missing hook script, or a hook that fails in any way.
+// - Codex works the same way, registered in <workspace>/.codex/hooks.json. Its file edits arrive as
+//   apply_patch, whose patch text can name several files: each governed one is checked as an Edit.
+// - Anything that keeps enforcement from completing blocks (exit 2): an unreadable payload, patch or
+//   registry, a missing hook script, or a hook that fails in any way.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,11 +34,12 @@ function failClosed(message) {
 }
 
 // p's real path (its nearest existing ancestor resolved through symlinks, plus the rest) and the key it
-// is compared by: folded to lower case on macOS, whose default disk ignores case.
+// is compared by: folded to lower case on macOS, whose default disk ignores case. A dangling symlink
+// counts as existing, so realpathSync throws on it and the call blocks: its target cannot be judged.
 function canonical(p) {
   let head = resolve(p);
   const rest = [];
-  while (!existsSync(head) && dirname(head) !== head) {
+  while (!lstatSync(head, { throwIfNoEntry: false }) && dirname(head) !== head) {
     rest.unshift(basename(head));
     head = dirname(head);
   }
@@ -59,6 +62,17 @@ function linkedMainOf(p) {
     }
   }
   return null;
+}
+
+// Every file a Codex apply_patch call adds, changes, deletes or moves to, from the patch's own headers.
+// Reads them exactly as Codex does, or a file goes unseen: lines end at \n only, Unicode white space
+// (\s plus U+0085) is trimmed around a line, and extra spaces at the start of a path belong to it.
+// Added and removed lines start with + or -, so patch content cannot pass for a header; an unchanged
+// line that looks like one is gated too, which can only block more.
+function patchedFiles(patch) {
+  if (typeof patch !== 'string') return [];
+  const header = /^[\s\u0085]*\*\*\* (?:Add File|Update File|Delete File|Move to): (.*?)[\s\u0085]*$/s;
+  return patch.split('\n').flatMap((line) => header.exec(line)?.[1] || []);
 }
 
 function main() {
@@ -85,47 +99,58 @@ function main() {
   }
   const roots = projects.map((path) => ({ path, ...canonical(path) }));
   const rootOf = (key) => roots.find((r) => key === r.key || key.startsWith(`${r.key}${sep}`));
-  let input = raw;
 
-  let targets;
+  let calls; // the hook runs to make: which project, with which payload
   if (event === 'SessionStart') {
-    targets = roots.slice(0, 1); // the infrastructure check is the same for every project
+    calls = [{ path: roots[0].path, input: raw }]; // the infrastructure check is the same for every project
   } else if (payload.tool_name === 'Bash') {
-    targets = roots;
+    calls = roots.map(({ path }) => ({ path, input: raw }));
   } else {
-    const file = payload.tool_input?.file_path;
-    if (typeof file !== 'string' || file === '') return 0;
-    const target = canonical(resolve(payload.cwd || process.cwd(), file));
-    const root = rootOf(target.key);
-    if (!root) {
-      const main = linkedMainOf(target.real);
-      if (main && rootOf(canonical(main).key)) {
-        failClosed(`${file} is in a worktree of a governed project outside its .claude/worktrees/ folder; use that folder.`);
+    const isPatch = payload.tool_name === 'apply_patch';
+    const files = isPatch ? patchedFiles(payload.tool_input?.command) : [payload.tool_input?.file_path];
+    if (isPatch && files.length === 0) failClosed('Could not read which files the apply_patch call changes.');
+    calls = [];
+    for (const file of files) {
+      if (typeof file !== 'string' || file === '') continue;
+      const target = canonical(resolve(payload.cwd || process.cwd(), file));
+      const root = rootOf(target.key);
+      if (!root) {
+        const main = linkedMainOf(target.real);
+        if (main && rootOf(canonical(main).key)) {
+          failClosed(`${file} is in a worktree of a governed project outside its .claude/worktrees/ folder; use that folder.`);
+        }
+        continue;
       }
-      return 0;
+      // The hooks match gated globs against the path as written: hand them the registered spelling.
+      // They know Edit and Write, not apply_patch, so each patched file reaches them as an Edit.
+      const file_path = join(root.path, target.real.slice(root.real.length + 1));
+      const call = isPatch
+        ? { ...payload, tool_name: 'Edit', tool_input: { file_path } }
+        : { ...payload, tool_input: { ...payload.tool_input, file_path } };
+      calls.push({ path: root.path, input: JSON.stringify(call) });
     }
-    // The hooks match gated globs against the path as written: hand them the registered spelling.
-    payload.tool_input.file_path = join(root.path, target.real.slice(root.real.length + 1));
-    input = JSON.stringify(payload);
-    targets = [root];
   }
 
   const cwd = typeof payload.cwd === 'string' && existsSync(payload.cwd) ? payload.cwd : process.cwd();
+  // Overridable downwards only, for tests.
+  const limit = Math.max(1, Math.min(event === 'PreToolUse' ? 590_000 : 120_000, Number(process.env.HARNESS_ROUTER_TIMEOUT_MS || Infinity)));
   let code = 0;
-  for (const { path } of targets) {
+  for (const { path, input } of calls) {
     const hook = join(path, '.claude', 'hooks', script);
     if (!existsSync(hook)) {
       if (event === 'SessionStart') continue;
       failClosed(`${path} is governed by harness-os but has no .claude/hooks/${script}.`);
     }
     const r = spawnSync('bash', [hook], {
-      input, cwd, encoding: 'utf8', env: process.env, timeout: event === 'PreToolUse' ? 590_000 : 120_000,
+      input, cwd, encoding: 'utf8', env: process.env, timeout: limit,
     });
     process.stdout.write(r.stdout ?? '');
     process.stderr.write(r.stderr ?? '');
     if (event !== 'SessionStart' && (r.error || r.status !== 0)) {
       if (r.status !== 2) process.stderr.write(`[route-hooks] ${script} for ${path} failed (exit ${r.status ?? r.error}); blocking.\n`);
       code = 2;
+      // Timed out or not runnable: block now, before the agent's own limit for this router runs out.
+      if (r.error) break;
     }
   }
   return code;

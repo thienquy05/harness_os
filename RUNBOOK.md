@@ -220,6 +220,12 @@ project's hooks (command text cannot show what a program touches). A missing hoo
 registry or a failing hook blocks. A test command is recorded only when the shell sits at the project
 root (`cd <project>` first, as its own call). Re-copy the router after updating harness-os.
 
+Codex started in the workspace folder uses the same router: put the same entries in
+`$HARNESS_PROJECTS_ROOT/.codex/hooks.json`, without `PostToolUseFailure` (Codex has no such event), then
+trust them with `/hooks` in Codex; it skips new or changed hooks until you do. The `Edit|Write` matcher
+also covers Codex's `apply_patch`: every governed file named in the patch is checked, and one block
+blocks the whole patch.
+
 Standing approvals and the TTY check rely on the agent having no Docker access (Claude Code's sandbox
 denies the Docker socket): approve any unsandboxed `docker` command from the agent with that in mind.
 
